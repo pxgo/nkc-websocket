@@ -45,9 +45,16 @@ export async function DisconnectSocketById(
   namespace: Namespace,
   socketId: string,
 ) {
-  return await (
-    namespace.adapter as unknown as {
-      remoteDisconnect: (v1: string, v2: boolean) => Promise<void>;
-    }
-  ).remoteDisconnect(socketId, true);
+  const adapter = namespace.adapter as unknown as {
+    remoteDisconnect?: (v1: string, v2: boolean) => Promise<void>;
+  };
+  if (typeof adapter?.remoteDisconnect === 'function') {
+    return await adapter.remoteDisconnect(socketId, true);
+  }
+  const localSocket = namespace.sockets.get(socketId);
+  if (localSocket) {
+    localSocket.disconnect(true);
+    return;
+  }
+  namespace.in(socketId).disconnectSockets(true);
 }

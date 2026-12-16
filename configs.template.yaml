@@ -18,3 +18,5 @@ socketIO:
     - 'polling'
     - 'websocket'
   pingInterval: 30000
+  # 是否启用 Socket.IO Redis Adapter（仅多实例横向扩展时开启，单实例部署保持 false）
+  redisAdapter: false

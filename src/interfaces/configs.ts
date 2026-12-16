@@ -21,5 +21,6 @@ export interface Configs {
     serveClient: boolean;
     transports: Transport[];
     pingInterval: number;
+    redisAdapter?: boolean;
   };
 }
