@@ -24,6 +24,11 @@ type WebsocketRpcJobData =
       pid: string;
     }
   | {
+      action: 'checkUserArticlePermission';
+      uid: string;
+      articleId: string;
+    }
+  | {
       action: 'checkUserMomentPermission';
       uid: string;
       momentId: string;
@@ -105,6 +110,17 @@ class WebsocketRpcService {
       action: 'checkUserPostPermission',
       uid,
       pid,
+    });
+  }
+
+  checkUserArticlePermission(
+    uid: string,
+    articleId: string,
+  ): Promise<{hasPermission: boolean}> {
+    return this.call<{hasPermission: boolean}>('checkUserArticlePermission', {
+      action: 'checkUserArticlePermission',
+      uid,
+      articleId,
     });
   }
 

@@ -10,8 +10,11 @@ export default async function (
   data: {postId: string},
 ) {
   const {uid} = (socket as unknown as ISocket).state;
-  const {postId} = data;
-  const hasPermission = await CheckUserPostPermission(<string>uid, postId);
+  const postId = typeof data?.postId === 'string' ? data.postId.trim() : '';
+  if (!uid || !postId) {
+    return DisconnectSocket(socket);
+  }
+  const {hasPermission} = await CheckUserPostPermission(uid, postId);
   if (!hasPermission) {
     return DisconnectSocket(socket);
   }

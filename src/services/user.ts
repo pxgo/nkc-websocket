@@ -18,6 +18,13 @@ export function CheckUserPostPermission(
   return websocketRpcService.checkUserPostPermission(uid, pid);
 }
 
+export function CheckUserArticlePermission(
+  uid: string,
+  articleId: string,
+): Promise<{hasPermission: boolean}> {
+  return websocketRpcService.checkUserArticlePermission(uid, articleId);
+}
+
 export function CheckUserMomentPermission(
   uid: string,
   momentId: string,

@@ -6,6 +6,7 @@ import {ISocketState} from '@/interfaces/ws';
 import {GetConnectionConfigs} from '@/modules/configs';
 import {onlineStatusSyncService} from '@/services/onlineStatusSync';
 import {
+  CheckUserArticlePermission,
   CheckUserForumPermission,
   CheckUserMomentPermission,
   CheckUserPostPermission,
@@ -15,10 +16,8 @@ import {GetRealIp} from '@/services/wsClient';
 import {
   GetUserRoomName,
   GetForumRoomName,
-  GetThreadRoomName,
   GetPostRoomName,
   GetArticleRoomName,
-  GetConsoleRoomName,
   GetZoneHomeRoomName,
   GetMomentRoomName,
 } from '@/services/wsRoom';
@@ -119,32 +118,48 @@ function to(room: string) {
   };
 }
 
-// 解析客户端传入的房间名
-function resolveRoomName(roomType?: string, id?: string): string | undefined {
-  if (roomType && id) {
-    switch (roomType) {
-      case 'user':
-        return GetUserRoomName(id);
-      case 'forum':
-        return GetForumRoomName(id);
-      case 'thread':
-        return GetThreadRoomName(id);
-      case 'post':
-        return GetPostRoomName(id);
-      case 'article':
-        return GetArticleRoomName(id);
-      case 'moment':
-        return GetMomentRoomName(id);
-      case 'console':
-        return GetConsoleRoomName();
-      case 'zonehome':
-        return GetZoneHomeRoomName();
-    }
+const PERMISSION_REQUIRED_ROOM_TYPES = new Set([
+  'forum',
+  'post',
+  'article',
+  'moment',
+]);
+
+// 安全解析客户端传入的房间参数
+function parseRoomParams(data: unknown): {roomType: string; id: string} {
+  if (!data || typeof data !== 'object') {
+    return {roomType: '', id: ''};
   }
-  return undefined;
+  const {roomType, id} = data as {roomType?: unknown; id?: unknown};
+  return {
+    roomType: typeof roomType === 'string' ? roomType.trim() : '',
+    id: typeof id === 'string' ? id.trim() : '',
+  };
 }
 
-// 校验加入论坛 帖子 文章房间的权限
+// 解析客户端可订阅的房间名（仅放行白名单类型，拒绝 user/console/thread 等内部房间）
+function resolveRoomName(roomType?: string, id?: string): string | undefined {
+  if (!roomType) {
+    return undefined;
+  }
+  switch (roomType) {
+    case 'zonehome':
+    case 'zoneHome':
+      return GetZoneHomeRoomName();
+    case 'forum':
+      return id ? GetForumRoomName(id) : undefined;
+    case 'post':
+      return id ? GetPostRoomName(id) : undefined;
+    case 'article':
+      return id ? GetArticleRoomName(id) : undefined;
+    case 'moment':
+      return id ? GetMomentRoomName(id) : undefined;
+    default:
+      return undefined;
+  }
+}
+
+// 校验加入房间权限（未显式放行的房间类型默认拒绝）
 async function checkJoinPermission(
   uid: string,
   roomType: string,
@@ -153,19 +168,25 @@ async function checkJoinPermission(
   switch (roomType) {
     case 'forum': {
       const {hasPermission} = await CheckUserForumPermission(uid, id);
-      return hasPermission;
+      return Boolean(hasPermission);
     }
-    case 'post':
+    case 'post': {
+      const {hasPermission} = await CheckUserPostPermission(uid, id);
+      return Boolean(hasPermission);
+    }
     case 'article': {
-      const hasPermission = await CheckUserPostPermission(uid, id);
-      return !!hasPermission;
+      const {hasPermission} = await CheckUserArticlePermission(uid, id);
+      return Boolean(hasPermission);
     }
     case 'moment': {
       const {hasPermission} = await CheckUserMomentPermission(uid, id);
-      return hasPermission;
+      return Boolean(hasPermission);
     }
-    default:
+    case 'zonehome':
+    case 'zoneHome':
       return true;
+    default:
+      return false;
   }
 }
 
@@ -307,12 +328,14 @@ export function WSSInit(httpServer: Server) {
           switch (msg.event) {
             // 加入房间
             case 'join': {
-              const {roomType, id} = msg.data as {
-                roomType?: string;
-                id?: string;
-              };
+              const {roomType, id} = parseRoomParams(msg.data);
 
-              if (!roomType || !id) {
+              if (!roomType) {
+                send(socket, {event: 'error', data: 'Missing join params'});
+                break;
+              }
+
+              if (PERMISSION_REQUIRED_ROOM_TYPES.has(roomType) && !id) {
                 send(socket, {event: 'error', data: 'Missing join params'});
                 break;
               }
@@ -324,16 +347,29 @@ export function WSSInit(httpServer: Server) {
                 break;
               }
 
+              const currentUid = socketStates.get(socket)?.uid;
+              if (!currentUid) {
+                send(socket, {event: 'error', data: 'Permission denied'});
+                break;
+              }
+
               // 加入房间
               const doJoin = () => {
                 join(socket, roomName);
               };
 
+              if (roomType === 'zonehome' || roomType === 'zoneHome') {
+                doJoin();
+                break;
+              }
+
               // 房间权限检查
-              if (['forum', 'post', 'article'].includes(roomType)) {
-                const {uid} = socketStates.get(socket)!;
-                checkJoinPermission(uid!, roomType, id)
+              if (PERMISSION_REQUIRED_ROOM_TYPES.has(roomType)) {
+                checkJoinPermission(currentUid, roomType, id)
                   .then(hasPermission => {
+                    if (socket.readyState !== WebSocket.OPEN) {
+                      return;
+                    }
                     if (!hasPermission) {
                       send(socket, {
                         event: 'error',
@@ -348,24 +384,26 @@ export function WSSInit(httpServer: Server) {
                       '[WSS] 检查加入房间权限失败: %s',
                       (err as Error).message,
                     );
-                    send(socket, {event: 'error', data: 'Join failed'});
+                    if (socket.readyState === WebSocket.OPEN) {
+                      send(socket, {event: 'error', data: 'Join failed'});
+                    }
                   });
                 break;
               }
 
-              doJoin();
+              send(socket, {event: 'error', data: 'Invalid join params'});
               break;
             }
 
             // 离开房间
             case 'leave': {
-              const {roomType, id} = msg.data as {
-                roomType?: string;
-                id?: string;
-              };
+              const {roomType, id} = parseRoomParams(msg.data);
 
-              if (!roomType || !id) {
-                send(socket, {event: 'error', data: 'Missing join params'});
+              if (
+                !roomType ||
+                (PERMISSION_REQUIRED_ROOM_TYPES.has(roomType) && !id)
+              ) {
+                send(socket, {event: 'error', data: 'Missing leave params'});
                 break;
               }
 
@@ -381,11 +419,7 @@ export function WSSInit(httpServer: Server) {
 
             // 向房间内的所有客户端发送消息
             case 'to': {
-              const {roomType, id} = msg.data as {
-                roomType?: string;
-                id?: string;
-                data?: unknown;
-              };
+              const {roomType, id} = parseRoomParams(msg.data);
 
               // 解析房间名
               const roomName = resolveRoomName(roomType, id);
